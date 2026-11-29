@@ -444,6 +444,53 @@ function playAudio() {
 btnAudio.addEventListener('click', toggleAudio);
 updateAudioButton();
 
+// Schermo intero. Non disponibile su iPhone (Safari lo consente solo ai video):
+// lì i bottoni vengono nascosti.
+const gameContainer = document.getElementById('game-container');
+const fsButtons = document.querySelectorAll('.fs-toggle');
+const fsSupported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+
+function isFullscreen() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+}
+
+function toggleFullscreen() {
+    if (!fsSupported) return;
+    if (isFullscreen()) {
+        (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        return;
+    }
+    const request = gameContainer.requestFullscreen || gameContainer.webkitRequestFullscreen;
+    Promise.resolve(request.call(gameContainer))
+        .then(() => {
+            // Su Android blocca l'orizzontale; altrove viene ignorato
+            if (screen.orientation && screen.orientation.lock) {
+                screen.orientation.lock('landscape').catch(() => {});
+            }
+        })
+        .catch(() => {});
+}
+
+function updateFullscreenButtons() {
+    fsButtons.forEach(btn => {
+        btn.innerText = isFullscreen() ? '✕' : '⛶';
+        btn.title = isFullscreen() ? 'Esci da schermo intero (F)' : 'Schermo intero (F)';
+    });
+}
+
+fsButtons.forEach(btn => {
+    if (!fsSupported) {
+        btn.classList.add('hidden');
+        return;
+    }
+    btn.addEventListener('click', () => {
+        toggleFullscreen();
+        btn.blur();
+    });
+});
+document.addEventListener('fullscreenchange', updateFullscreenButtons);
+document.addEventListener('webkitfullscreenchange', updateFullscreenButtons);
+
 // Pausa automatica quando la scheda va in background
 document.addEventListener('visibilitychange', () => {
     if (document.hidden && gameState === 'PLAYING') togglePause();
@@ -457,6 +504,7 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'ArrowRight') moveDino(1);
     if (e.code === 'ArrowLeft') moveDino(-1);
     if (e.code === 'KeyP') togglePause();
+    if (e.code === 'KeyF') toggleFullscreen();
 
     if (e.code === 'Enter') {
         if (gameState === 'START') startGame('T-Rex');

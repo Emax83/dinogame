@@ -170,3 +170,34 @@
                 line-height: 1;
                 vertical-align: bottom;
         }
+
+        /* Schermo intero: il gioco occupa lo schermo mantenendo le proporzioni 2:1.
+           Due regole separate: un selettore non riconosciuto invaliderebbe l'intera regola. */
+        #game-container:fullscreen {
+            max-width: none;
+            width: 100vw;
+            height: 100vh;
+            border: 0;
+            background: #fff;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        #game-container:fullscreen canvas {
+            width: min(100vw, 200vh);
+            height: min(50vw, 100vh);
+        }
+        #game-container:-webkit-full-screen {
+            max-width: none;
+            width: 100vw;
+            height: 100vh;
+            border: 0;
+            background: #fff;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        #game-container:-webkit-full-screen canvas {
+            width: min(100vw, 200vh);
+            height: min(50vw, 100vh);
+        }
