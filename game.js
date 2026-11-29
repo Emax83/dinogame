@@ -1,5 +1,9 @@
 /**
  * LOGICA DEL GIOCO
+ *
+ * La simulazione avanza a passi fissi di 1/60 s (STEP), indipendentemente
+ * dal refresh del monitor: a 60Hz, 120Hz o 30Hz il gioco va alla stessa velocità.
+ * Tutte le velocità sono espresse in "pixel per passo".
  */
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
@@ -8,330 +12,366 @@ const gameOverScreen = document.getElementById('game-over');
 const pauseBtn = document.getElementById('pause-btn');
 const gameControls = document.getElementById('game-controls');
 const btnAudio = document.getElementById('btnAudio');
-btnAudio.addEventListener('click', toggleAudio);
 
-
-// Assicura che i controlli siano nascosti all'avvio.
-gameControls.classList.add('hidden');
-
-// Configurazione Canvas
 canvas.width = 800;
 canvas.height = 400;
 
-// Variabili di stato
-let gameState = 'START'; // START, PLAYING, GAMEOVER
+// Costanti
+const STEP = 1000 / 60;        // durata di un passo di simulazione (ms)
+const MAX_FRAME_TIME = 100;    // oltre questo delta (tab in background, lag) non recuperiamo
+const GROUND_Y = 370;
+const START_SPEED = 5;
+const MAX_SPEED = 13;
+const SECONDS_PER_LEVEL = 30;
+const OBSTACLE_SIZE = 40;
+
+// Stato
+let gameState = 'START'; // START, LOADING, PLAYING, PAUSED, GAMEOVER
 let score = 0;
 let time = 0;
-let gameSpeed = 5;
+let gameSpeed = START_SPEED;
 let obstacles = [];
-let frameCount = 0;
-let highScore = localStorage.getItem('dinoHighScore') || 0;
-let lastTime = 0;
-let accTime = 0;
-
-// Variabili Difficoltà
+let highScore = Number(localStorage.getItem('dinoHighScore')) || 0;
 let level = 1;
-let spawnRate = 100;
-let framesSinceLastSpawn = 0;
 let nextLevelScore = 500;
-let nextLevelTime = 30;
-let lastLevelTime = 0;
-let audioOnOff = false;
-let dinoAudioUrl = '';
-// resetLevels()
+let secondsInLevel = 0;
+let msSinceLastSecond = 0;
+let distanceSinceSpawn = 0;
+let nextGap = 0;
+let bgX = 0;
+let audioOn = localStorage.getItem('audioOnOff') !== 'false';
 
-// Proprietà del Dinosauro
+// Loop
+let rafId = null;
+let lastTime = 0;
+let accumulator = 0;
+
 const dino = {
-    x: 200,
-    y: 330,
+    x: 100,
+    y: GROUND_Y - 100,
     width: 100,
     height: 100,
     dy: 0,
-    jumpForce: 15,
-    gravity: 0.7,
-    isGrounded: false,
+    jumpForce: 0,
+    gravity: 0,
+    airFrames: 0,
+    isGrounded: true,
     type: 'T-Rex',
-    margin: 10,
-    audio: '',
+    margin: 18,
 };
 
-// 1. Definiamo i percorsi delle immagini e configurazione hitbox
+/**
+ * Ogni dinosauro è definito da come salta, non da un "peso" astratto:
+ *  - jumpHeight: altezza massima del salto (px)
+ *  - airFrames:  durata del salto in passi (60 = 1 secondo)
+ *  - margin:     riduzione della hitbox su ogni lato (px)
+ * Valori calibrati con una simulazione perché la finestra utile per saltare
+ * un ostacolo sia simile per tutti (16-22 passi a velocità iniziale).
+ * Chi salta più in alto resta anche più a lungo in aria: soffre di più
+ * quando gli ostacoli si avvicinano.
+ */
 const dinoConfig = {
-    'T-Rex': { src: '/img/dino_01.png', margin: 20 , weight: 0.8 , audio: '/audio/dino_01.wav'},
-    'Triceratops': { src: '/img/dino_02.png', margin: 15 , weight: 0.7, audio: '/audio/dino_02.wav'},
-    'Brachiosaurus': { src: '/img/dino_03.png', margin: 10 , weight: 1, audio: '/audio/dino_03.wav'},
-    'Velociraptor': { src: '/img/dino_04.png', margin: 25, weight: 0.6, audio: '/audio/dino_04.wav'},
-    'Pterodactyl': { src: '/img/dino_05.png', margin: 25, weight: 0.5, audio: '/audio/dino_05.wav'},
-    'Stegosaurus': { src: '/img/dino_06.png', margin: 15, weight: 0.8, audio: '/audio/dino_06.wav'},
-    'Dilophosaurus': { src: '/img/dino_07.png', margin: 25, weight: 0.6, audio: '/audio/dino_07.wav'},
-    'Ankylosaurus': { src: '/img/dino_08.png', margin: 10, weight: 0.9, audio: '/audio/dino_08.wav'},
-    'Spinosaurus': { src: '/img/dino_09.png', margin: 15, weight: 0.7, audio: '/audio/dino_09.wav'},
-    'Diplodocus': { src: '/img/dino_10.png', margin: 20, weight: 1, audio: '/audio/dino_10.wav'},
+    'T-Rex':         { src: '/img/dino_01.webp', audio: '/audio/dino_01.mp3', jumpHeight: 120, airFrames: 42, margin: 18 },
+    'Triceratops':   { src: '/img/dino_02.webp', audio: '/audio/dino_02.mp3', jumpHeight: 115, airFrames: 42, margin: 18 },
+    'Brachiosaurus': { src: '/img/dino_03.webp', audio: '/audio/dino_03.mp3', jumpHeight: 110, airFrames: 42, margin: 18 },
+    'Velociraptor':  { src: '/img/dino_04.webp', audio: '/audio/dino_04.mp3', jumpHeight: 135, airFrames: 44, margin: 18 },
+    'Pterodactyl':   { src: '/img/dino_05.webp', audio: '/audio/dino_05.mp3', jumpHeight: 150, airFrames: 48, margin: 16 },
+    'Stegosaurus':   { src: '/img/dino_06.webp', audio: '/audio/dino_06.mp3', jumpHeight: 115, airFrames: 42, margin: 18 },
+    'Dilophosaurus': { src: '/img/dino_07.webp', audio: '/audio/dino_07.mp3', jumpHeight: 130, airFrames: 44, margin: 18 },
+    'Ankylosaurus':  { src: '/img/dino_08.webp', audio: '/audio/dino_08.mp3', jumpHeight: 105, airFrames: 40, margin: 20 },
+    'Spinosaurus':   { src: '/img/dino_09.webp', audio: '/audio/dino_09.mp3', jumpHeight: 125, airFrames: 42, margin: 18 },
+    'Diplodocus':    { src: '/img/dino_10.webp', audio: '/audio/dino_10.mp3', jumpHeight: 110, airFrames: 42, margin: 18 },
 };
 
+// Immagini
+const dinoImg = new Image();
+const cactusImg = new Image();
+cactusImg.src = '/img/cactus.webp';
+const stoneImg = new Image();
+stoneImg.src = '/img/stone.webp';
+const bgImg = new Image();
+bgImg.src = '/img/background.webp';
 
-function fillDinosSelection(){
+// Un solo oggetto Audio per dinosauro, creato alla prima partita
+const sounds = {};
 
+function fillDinosSelection() {
     const dinoDiv = document.getElementById('char-selection');
-    dinoDiv.innerHTML ='';
+    dinoDiv.innerHTML = '';
 
-    Object.keys(dinoConfig).forEach(dinoType => {
-        // Now you can use 'dinoType' (e.g., 'T-Rex') and 'config' (e.g., { src: '...', margin: ... })
-        //console.log(`Dinosaur: ${dinoType}`, config);
-
-        const config = dinoConfig[dinoType];
-
-        let btn = document.createElement('button');
-        btn.setAttribute('onclick', `startGame('${dinoType}')`);
-        let img = document.createElement('img');
-        img.setAttribute('src', config.src);
-        img.setAttribute('alt', dinoType);
-        let div = document.createElement('div');
+    Object.entries(dinoConfig).forEach(([dinoType, config]) => {
+        const btn = document.createElement('button');
+        btn.addEventListener('click', () => startGame(dinoType));
+        const img = document.createElement('img');
+        img.src = config.src;
+        img.alt = dinoType;
+        const div = document.createElement('div');
         div.innerText = dinoType;
         btn.appendChild(img);
         btn.appendChild(div);
         dinoDiv.appendChild(btn);
-        /* <div id="char-selection">
-            <!--
-            <button onclick="startGame('T-Rex')">
-                <img src="/img/dino_01.png" alt="T-Rex">
-                <div>T-Rex</div>
-            </button>*/
-
     });
 }
 
-
 fillDinosSelection();
 
-// Creiamo un oggetto Image globale
-const dinoImg = new Image();
+// ---------------------------------------------------------------------------
+// Avvio / reset
+// ---------------------------------------------------------------------------
 
-// 2. Caricamento Sprite Ostacoli
-const cactusImg = new Image();
-cactusImg.src = '/img/cactus.png';
-const stoneImg = new Image();
-stoneImg.src = '/img/stone.png';
-
-// Sfondo
-const bgImg = new Image();
-bgImg.src = '/img/background.png';
-let bgX = 0;
-
-// Funzione Inizio Gioco
 function startGame(type) {
-    dino.type = type;
+    if (gameState === 'LOADING' || gameState === 'PLAYING') return;
+
     const config = dinoConfig[type];
-    dinoImg.src = config.src; // Carica l'immagine corrispondente
-    dino.margin = config.margin; // Imposta il margine per la hitbox
-    dino.gravity = config.weight; // imposta il peso, maggiore è il peso, aumenta la gravità
-    dino.audio = config.audio; // imposto il verso.
-    /*
-    gameState = 'PLAYING';
-    startMenu.classList.add('hidden');
+    dino.type = type;
+    dino.margin = config.margin;
+    dino.airFrames = config.airFrames;
+    // Fisica derivata da altezza e durata del salto (moto parabolico)
+    dino.gravity = 8 * config.jumpHeight / (config.airFrames * config.airFrames);
+    dino.jumpForce = 4 * config.jumpHeight / config.airFrames;
+
+    if (!sounds[type]) {
+        sounds[type] = new Audio(config.audio);
+        sounds[type].preload = 'auto';
+    }
+
+    if (document.activeElement) document.activeElement.blur();
+
+    // Stessa immagine già caricata (es. "Ricomincia"): parte subito
+    if (dinoImg.complete && dinoImg.naturalWidth > 0 && dinoImg.src.endsWith(config.src)) {
+        beginRun();
+        return;
+    }
+
+    gameState = 'LOADING';
+    dinoImg.onload = beginRun;
+    dinoImg.onerror = () => {
+        gameState = 'START';
+        alert(`Impossibile caricare l'immagine di ${type}. Riprova.`);
+    };
+    dinoImg.src = config.src;
+}
+
+function beginRun() {
     score = 0;
     time = 0;
-    requestAnimationFrame(update);
-    */
+    level = 1;
+    gameSpeed = START_SPEED;
+    nextLevelScore = 500;
+    secondsInLevel = 0;
+    msSinceLastSecond = 0;
+    obstacles = [];
+    distanceSinceSpawn = 0;
+    nextGap = canvas.width * 0.5; // primo ostacolo dopo un attimo di respiro
+    bgX = 0;
 
-    // Aspettiamo che l'immagine sia caricata prima di partire (opzionale ma consigliato)
-    dinoImg.onload = () => {
+    dino.x = 100;
+    dino.y = GROUND_Y - dino.height;
+    dino.dy = 0;
+    dino.isGrounded = true;
 
-        gameState = 'PLAYING';
-        startMenu.classList.add('hidden');
-        gameControls.classList.remove('hidden');
-        pauseBtn.innerText = '❚❚';
-        score = 0;
-        time = 0;
-        bgX = 0;
-        dino.x = 100; // Reset posizione iniziale
-        obstacles = []; // Reset ostacoli
-        
-        // Reset Difficoltà
-        resetLevels();
-        
-        lastTime = performance.now();
-        accTime = 0;
+    startMenu.classList.add('hidden');
+    gameOverScreen.classList.add('hidden');
+    gameControls.classList.remove('hidden');
+    pauseBtn.innerText = '❚❚';
 
-        requestAnimationFrame(update);
+    gameState = 'PLAYING';
+    startLoop();
+}
+
+function restartGame() {
+    gameState = 'GAMEOVER'; // permette a startGame di ripartire
+    startGame(dino.type);
+}
+
+function showMenu() {
+    stopLoop();
+    gameState = 'START';
+    gameControls.classList.add('hidden');
+    gameOverScreen.classList.add('hidden');
+    startMenu.classList.remove('hidden');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+// ---------------------------------------------------------------------------
+// Game loop a timestep fisso
+// ---------------------------------------------------------------------------
+
+function startLoop() {
+    stopLoop();
+    lastTime = performance.now();
+    accumulator = 0;
+    rafId = requestAnimationFrame(loop);
+}
+
+function stopLoop() {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    rafId = null;
+}
+
+function loop(now) {
+    const frameTime = Math.min(now - lastTime, MAX_FRAME_TIME);
+    lastTime = now;
+    accumulator += frameTime;
+
+    while (accumulator >= STEP && gameState === 'PLAYING') {
+        step();
+        accumulator -= STEP;
+    }
+
+    draw();
+
+    if (gameState === 'PLAYING') {
+        rafId = requestAnimationFrame(loop);
+    } else {
+        rafId = null;
+    }
+}
+
+/** Un passo di simulazione (1/60 s). Nessun disegno qui. */
+function step() {
+    // Tempo e punteggio
+    msSinceLastSecond += STEP;
+    if (msSinceLastSecond >= 1000) {
+        msSinceLastSecond -= 1000;
+        time++;
+        score += 5;
+        secondsInLevel++;
+        if (secondsInLevel >= SECONDS_PER_LEVEL) levelUp();
+    }
+
+    // Sfondo
+    bgX -= gameSpeed * 0.5;
+
+    // Dinosauro
+    dino.dy += dino.gravity;
+    dino.y += dino.dy;
+    if (dino.y + dino.height > GROUND_Y) {
+        dino.y = GROUND_Y - dino.height;
+        dino.dy = 0;
+        dino.isGrounded = true;
+    }
+
+    // Generazione ostacoli a distanza (px), non a frame
+    distanceSinceSpawn += gameSpeed;
+    if (distanceSinceSpawn >= nextGap) {
+        obstacles.push(new Obstacle());
+        distanceSinceSpawn = 0;
+        nextGap = randomGap();
+    }
+
+    // Movimento e collisioni
+    const hitbox = {
+        x: dino.x + dino.margin,
+        y: dino.y + dino.margin,
+        w: dino.width - dino.margin * 2,
+        h: dino.height - dino.margin * 2,
     };
 
-    
-}
+    for (const obs of obstacles) {
+        obs.x -= gameSpeed;
+        if (
+            hitbox.x < obs.x + obs.width &&
+            hitbox.x + hitbox.w > obs.x &&
+            hitbox.y < obs.y + obs.height &&
+            hitbox.y + hitbox.h > obs.y
+        ) {
+            endGame();
+            return;
+        }
+    }
 
-function resetLevels() {
-    level = 1;
-    gameSpeed = 5;
-    spawnRate = 100;
-    framesSinceLastSpawn = 0;
-    nextLevelScore = 500;
-    nextLevelTime = 30;
-    lastLevelTime = 0;
-}
+    // Rimozione ostacoli usciti dallo schermo (+10 punti ciascuno)
+    const before = obstacles.length;
+    obstacles = obstacles.filter(obs => obs.x + obs.width >= 0);
+    score += (before - obstacles.length) * 10;
 
-// 3. Modifichiamo il disegno dentro la funzione update()
-function drawDino() {
-    // Se l'immagine è caricata la disegna, altrimenti usa un rettangolo di backup
-    if (dinoImg.complete) {
-        ctx.drawImage(dinoImg, dino.x, dino.y, dino.width, dino.height);
-    } else {
-        ctx.fillStyle = '#333';
-        ctx.fillRect(dino.x, dino.y, dino.width, dino.height);
+    // Aumento difficoltà per punteggio
+    if (score >= nextLevelScore) {
+        levelUp();
+        nextLevelScore += 1000;
     }
 }
 
-// Classe Ostacoli
-// 3. Classe Ostacolo modificata per usare le immagini
+/**
+ * Distanza fino al prossimo ostacolo.
+ * Minimo: spazio per un salto completo + atterraggio + un attimo di reazione.
+ * Massimo: si riduce con il livello, così il ritmo diventa più serrato e meno prevedibile.
+ */
+function randomGap() {
+    const hitboxWidth = dino.width - dino.margin * 2;
+    const minGap = gameSpeed * (dino.airFrames + 12) + OBSTACLE_SIZE + hitboxWidth;
+    const maxFactor = Math.max(1.3, 2.5 - (level - 1) * 0.1);
+    return minGap * (1 + Math.random() * (maxFactor - 1));
+}
+
+function levelUp() {
+    level++;
+    secondsInLevel = 0;
+    gameSpeed = Math.min(gameSpeed + 0.5, MAX_SPEED);
+}
+
 class Obstacle {
     constructor() {
-        // Scegliamo casualmente tra cactus e pietra
-        this.type = Math.random() > 0.5 ? 'cactus' : 'stone';
-        this.img = this.type === 'cactus' ? cactusImg : stoneImg;
-        
-        // Dimensioni fisse per mantenere le proporzioni della pixel art
-        this.width = 40;
-        this.height = 40;
+        this.img = Math.random() > 0.5 ? cactusImg : stoneImg;
+        this.width = OBSTACLE_SIZE;
+        this.height = OBSTACLE_SIZE;
         this.x = canvas.width;
-        this.y = 370 - this.height;
+        this.y = GROUND_Y - this.height;
     }
-    
-    update() {
-        this.x -= gameSpeed;
-    }
-    
+
     draw() {
-        if (this.img.complete) {
+        if (this.img.complete && this.img.naturalWidth > 0) {
             ctx.drawImage(this.img, this.x, this.y, this.width, this.height);
         } else {
-            // Backup se l'immagine non carica
-            ctx.fillStyle = "#888";
+            ctx.fillStyle = '#888';
             ctx.fillRect(this.x, this.y, this.width, this.height);
         }
     }
 }
 
-function update(currentTime) {
-    if (gameState !== 'PLAYING') return;
+// ---------------------------------------------------------------------------
+// Disegno
+// ---------------------------------------------------------------------------
 
-    if (!currentTime) currentTime = performance.now();
-    const deltaTime = currentTime - lastTime;
-    lastTime = currentTime;
-
-    // Pulizia schermo
+function draw() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Disegno Sfondo Infinito
-    if (bgImg.complete) {
-        bgX -= gameSpeed * 0.5; // Velocità parallasse
-        const scale = canvas.height / bgImg.height;
-        const scaledWidth = bgImg.width * scale;
-
-        if (bgX <= -scaledWidth) bgX = 0;
-
-        ctx.drawImage(bgImg, bgX, 0, scaledWidth, canvas.height);
-        ctx.drawImage(bgImg, bgX + scaledWidth, 0, scaledWidth, canvas.height);
-        if (bgX + scaledWidth < canvas.width) ctx.drawImage(bgImg, bgX + scaledWidth * 2, 0, scaledWidth, canvas.height);
-    }
-
-    
-    // Gestione tempo e punteggio
-    accTime += deltaTime;
-    while (accTime >= 1000) {
-        time++;
-        score += 5; // Punti per il tempo
-        accTime -= 1000;
-        //console.log("Livelli: ", lastLevelTime, nextLevelTime, level);
-        // Aumento difficoltà per Tempo
-        if (lastLevelTime >= nextLevelTime) {
-            levelUp();
-            lastLevelTime = 0;
+    // Sfondo infinito
+    if (bgImg.complete && bgImg.naturalWidth > 0) {
+        const scaledWidth = bgImg.width * (canvas.height / bgImg.height);
+        const offset = bgX % scaledWidth;
+        for (let x = offset; x < canvas.width; x += scaledWidth) {
+            ctx.drawImage(bgImg, x, 0, scaledWidth, canvas.height);
         }
-        lastLevelTime += 1;
     }
 
-    // Movimento Dinosauro (Gravità)
-    dino.dy += dino.gravity;
-    dino.y += dino.dy;
-
-    // Collisione con il suolo
-    if (dino.y + dino.height > 370) {
-        dino.y = 370 - dino.height;
-        dino.dy = 0;
-        dino.isGrounded = true;
+    // Dinosauro
+    if (dinoImg.complete && dinoImg.naturalWidth > 0) {
+        ctx.drawImage(dinoImg, dino.x, dino.y, dino.width, dino.height);
+    } else {
+        ctx.fillStyle = '#333';
+        ctx.fillRect(dino.x, dino.y, dino.width, dino.height);
     }
 
-    // Disegno Dinosauro (Rettangolo temporaneo)
-    /*
-    ctx.fillStyle = '#333';
-    ctx.fillRect(dino.x, dino.y, dino.width, dino.height);
-    ctx.font = "12px monospace";
-    ctx.fillText(dino.type, dino.x, dino.y - 5);
-    */
-   drawDino();
+    obstacles.forEach(obs => obs.draw());
 
-    // in base al livello deve aumentare la difficoltà
-    // Generazione Ostacoli
-    framesSinceLastSpawn++;
-    if (framesSinceLastSpawn >= spawnRate) {
-        obstacles.push(new Obstacle());
-        framesSinceLastSpawn = 0;
-    }
-
-    // Aggiornamento e Disegno Ostacoli
-    obstacles.forEach((obs, index) => {
-        obs.update();
-        obs.draw();
-
-        // Collisione
-        // Calcolo hitbox ridotta in base al margine del dinosauro
-        const hitboxX = dino.x + dino.margin;
-        const hitboxY = dino.y + dino.margin;
-        const hitboxW = dino.width - (dino.margin * 2);
-        const hitboxH = dino.height - (dino.margin * 2);
-
-        if (
-            hitboxX < obs.x + obs.width &&
-            hitboxX + hitboxW > obs.x &&
-            hitboxY < obs.y + obs.height &&
-            hitboxY + hitboxH > obs.y
-        ) {
-            endGame();
-        }
-
-        // Rimoziostacoli fuori schermo e punti extra
-        if (obs.x + obs.width < 0) {
-            obstacles.splice(index, 1);
-            score += 10;
-        }
-    });
-
-    // Aumento difficoltà per Punteggio
-    if (score >= nextLevelScore) {
-        levelUp();
-        nextLevelScore += 1000;
-    }
-
-    // UI: Punteggio e Tempo
+    // HUD
     ctx.fillStyle = '#000';
-    ctx.font = "20px monospace";
+    ctx.font = '20px monospace';
+    ctx.textAlign = 'left';
     ctx.fillText(`SCORE: ${score} | LVL: ${level}`, 20, 30);
-    ctx.fillText(`TIME: ${time}s`, canvas.width - 150, 30);
+    ctx.textAlign = 'right';
+    ctx.fillText(`TIME: ${time}s`, canvas.width - 20, 30);
 
-    requestAnimationFrame(update);
-}
-
-function levelUp() {
-    console.log("levelUp() called");
-    level++;
-    gameSpeed += 0.5; // Aumenta velocità
-
-    // Diminuisce intervallo spawn (rocce più vicine), minimo 40 frames
-    // valore iniziale: 100
-    if (spawnRate > 30) { 
-        spawnRate -= 5;
+    if (gameState === 'PAUSED') {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#000';
+        ctx.font = '40px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('PAUSA', canvas.width / 2, canvas.height / 2);
     }
-
-    console.table("Aumento Livello",level,gameSpeed,spawnRate);
 }
 
 function endGame() {
@@ -346,165 +386,134 @@ function endGame() {
     gameOverScreen.classList.remove('hidden');
 }
 
-function toggleAudio() {
-    audioOnOff = !audioOnOff;
-    btnAudio.innerText = audioOnOff === false ? '🔇' : '🔊';
-    localStorage.setItem('audioOnOff', audioOnOff);
-    //console.log('toggleAudio: ' + audioOnOff);
+// ---------------------------------------------------------------------------
+// Azioni del giocatore
+// ---------------------------------------------------------------------------
+
+function jump() {
+    if (gameState !== 'PLAYING' || !dino.isGrounded) return;
+    dino.dy = -dino.jumpForce;
+    dino.isGrounded = false;
+    playAudio();
 }
 
-function playAudio(dino) {
-    try{
-        //console.log('playAudio: ' + audioOnOff);
-        if(audioOnOff === true){
-            const audio = new Audio(dino.audio);
-            audio.currentTime = 0;
-            // 0.9 = più grave/lento, 1.1 = più acuto/veloce
-            audio.playbackRate = 0.8;
-            audio.play().catch(error => {
-                console.log("Riproduzione bloccata dal browser. L'utente deve interagire con la pagina.");
-            });
-        }
-    }
-    catch(err){
-        console.log('playAudio; Error.', err);
-    }
+function moveDino(direction) {
+    if (gameState !== 'PLAYING') return;
+    dino.x = Math.min(Math.max(dino.x + direction * 32, 0), canvas.width - dino.width);
 }
 
-// Funzione Pausa
-window.togglePause = function() {
+function togglePause() {
     if (gameState === 'PLAYING') {
         gameState = 'PAUSED';
         pauseBtn.innerText = '▶';
-        
-        // Disegna scritta PAUSA
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.fillStyle = '#000';
-        ctx.font = "40px monospace";
-        ctx.fillText("PAUSA", canvas.width / 2 - 60, canvas.height / 2);
+        // il loop si ferma da solo e disegna la schermata di pausa
     } else if (gameState === 'PAUSED') {
         gameState = 'PLAYING';
         pauseBtn.innerText = '❚❚';
-        pauseBtn.blur(); // Rimuove il focus dal bottone per evitare conflitti con la barra spaziatrice
-        lastTime = performance.now();
-        requestAnimationFrame(update);
+        startLoop();
     }
-};
+    pauseBtn.blur();
+}
 
-// Funzione Stop
-window.stopGame = function() {
-    location.reload();
-};
+function stopGame() {
+    showMenu();
+}
 
-// Input: Tastiera
-window.addEventListener('keydown', (e) => {
-    if (e.code === 'Space' || e.code === 'ArrowUp') {
-        if (dino.isGrounded && gameState === 'PLAYING') {
-            dino.dy = -dino.jumpForce;
-            dino.isGrounded = false;
-        }
-        playAudio(dino);
-    }
+function updateAudioButton() {
+    btnAudio.innerText = audioOn ? '🔊' : '🔇';
+}
 
-    if (e.code === 'ArrowRight' && gameState === 'PLAYING') {
-        // Sposta in avanti di 2rem (circa 32px)
-        dino.x = Math.min(dino.x + 32, canvas.width - dino.width);
-    }
+function toggleAudio() {
+    audioOn = !audioOn;
+    localStorage.setItem('audioOnOff', audioOn);
+    updateAudioButton();
+}
 
-    if (e.code === 'ArrowLeft' && gameState === 'PLAYING') {
-        // Sposta indietro di 2rem (circa 32px)
-        dino.x = Math.max(dino.x - 32, 0);
-    }
+function playAudio() {
+    const sound = sounds[dino.type];
+    if (!audioOn || !sound) return;
+    sound.currentTime = 0;
+    sound.playbackRate = 0.8; // più grave
+    sound.play().catch(() => { /* bloccato dal browser finché l'utente non interagisce */ });
+}
 
-    if (e.code === 'Enter' && gameState === 'START') startGame('T-Rex');
-    if (e.code === 'Enter' && gameState === 'GAMEOVER') location.reload();
-    if (e.code === 'Escape') location.reload();
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+btnAudio.addEventListener('click', toggleAudio);
+updateAudioButton();
+
+// Pausa automatica quando la scheda va in background
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden && gameState === 'PLAYING') togglePause();
 });
 
-// Input: Touch per Mobile
+window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' || e.code === 'ArrowUp') {
+        e.preventDefault(); // evita che SPAZIO "clicchi" il bottone col focus
+        if (!e.repeat) jump();
+    }
+    if (e.code === 'ArrowRight') moveDino(1);
+    if (e.code === 'ArrowLeft') moveDino(-1);
+    if (e.code === 'KeyP') togglePause();
+
+    if (e.code === 'Enter') {
+        if (gameState === 'START') startGame('T-Rex');
+        else if (gameState === 'GAMEOVER') restartGame();
+    }
+    if (e.code === 'Escape' && gameState !== 'START') showMenu();
+});
+
+// Touch: il salto parte al tocco (nessun ritardo), lo swipe orizzontale sposta il dino.
 let touchStartX = 0;
 let touchStartY = 0;
 
 canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
     touchStartX = e.changedTouches[0].clientX;
     touchStartY = e.changedTouches[0].clientY;
-    e.preventDefault();
-
-    if (gameState === 'PLAYING') {
-        playAudio(dino);
-    }
-
-}, {passive: false});
+    jump();
+}, { passive: false });
 
 canvas.addEventListener('touchmove', (e) => {
-    e.preventDefault(); // Previene lo scroll della pagina
-}, {passive: false});
+    e.preventDefault(); // previene lo scroll della pagina
+}, { passive: false });
 
 canvas.addEventListener('touchend', (e) => {
-    if (gameState !== 'PLAYING') return;
-
-    const touchEndX = e.changedTouches[0].clientX;
-    const touchEndY = e.changedTouches[0].clientY;
-
-    const diffX = touchEndX - touchStartX;
-    const diffY = touchEndY - touchStartY;
-
-    // Se lo spostamento orizzontale è significativo (> 30px) e prevale su quello verticale
-    if (Math.abs(diffX) > 30 && Math.abs(diffX) > Math.abs(diffY)) {
-        if (diffX > 0) {
-            // Swipe Destra -> Avanti
-            dino.x = Math.min(dino.x + 32, canvas.width - dino.width);
-        } else {
-            // Swipe Sinistra -> Indietro
-            dino.x = Math.max(dino.x - 32, 0);
-        }
-    } else {
-        // Tap (tocco breve) o Swipe Verticale -> Salto
-        if (dino.isGrounded) {
-            dino.dy = -dino.jumpForce;
-            dino.isGrounded = false;
-        }
-    }
     e.preventDefault();
-});
-
-
-// Aggiunge la funzionalità di scorrimento tramite trascinamento per la selezione del personaggio
-document.addEventListener('DOMContentLoaded', () => {
-
-    audioOnOff = localStorage.getItem('audioOnOff') === 'false';
-    toggleAudio();
-
-    const slider = document.getElementById('char-selection');
-    if (slider) {
-        let isDown = false;
-        let startX;
-        let scrollLeft;
-
-        slider.addEventListener('mousedown', (e) => {
-            isDown = true;
-            slider.style.userSelect = 'none';
-            startX = e.pageX - slider.offsetLeft;
-            scrollLeft = slider.scrollLeft;
-        });
-
-        slider.addEventListener('mouseleave', () => {
-            isDown = false;
-            slider.style.removeProperty('user-select');
-        });
-
-        slider.addEventListener('mouseup', () => {
-            isDown = false;
-            slider.style.removeProperty('user-select');
-        });
-
-        slider.addEventListener('mousemove', (e) => {
-            if (!isDown) return;
-            e.preventDefault();
-            const x = e.pageX - slider.offsetLeft;
-            const walk = (x - startX) * 2; // Moltiplicatore per rendere lo scorrimento più reattivo
-            slider.scrollLeft = scrollLeft - walk;
-        });
+    const diffX = e.changedTouches[0].clientX - touchStartX;
+    const diffY = e.changedTouches[0].clientY - touchStartY;
+    if (Math.abs(diffX) > 30 && Math.abs(diffX) > Math.abs(diffY)) {
+        moveDino(diffX > 0 ? 1 : -1);
     }
-});
+}, { passive: false });
+
+// Trascinamento con il mouse per scorrere la selezione dei personaggi
+const slider = document.getElementById('char-selection');
+if (slider) {
+    let isDown = false;
+    let startX;
+    let scrollLeft;
+
+    slider.addEventListener('mousedown', (e) => {
+        isDown = true;
+        slider.style.userSelect = 'none';
+        startX = e.pageX - slider.offsetLeft;
+        scrollLeft = slider.scrollLeft;
+    });
+
+    const release = () => {
+        isDown = false;
+        slider.style.removeProperty('user-select');
+    };
+    slider.addEventListener('mouseleave', release);
+    slider.addEventListener('mouseup', release);
+
+    slider.addEventListener('mousemove', (e) => {
+        if (!isDown) return;
+        e.preventDefault();
+        const x = e.pageX - slider.offsetLeft;
+        slider.scrollLeft = scrollLeft - (x - startX) * 2;
+    });
+}
