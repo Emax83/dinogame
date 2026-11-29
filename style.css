@@ -201,3 +201,29 @@
             width: min(100vw, 200vh);
             height: min(50vw, 100vh);
         }
+
+        /* Telefono in orizzontale: il gioco occupa lo spazio visibile (2:1), senza footer.
+           Il CSS non può nascondere le barre di Safari: per quello serve "Aggiungi a Home". */
+        @media (orientation: landscape) and (max-height: 500px) {
+            body {
+                height: 100vh;
+                height: 100dvh;
+            }
+            #game-container {
+                max-width: none;
+                border: 0;
+                width: min(100vw, 200vh);
+                height: min(50vw, 100vh);
+                width: min(100vw, 200dvh);
+                height: min(50vw, 100dvh);
+            }
+            footer {
+                display: none;
+            }
+            /* Menu più compatto per stare nell'altezza ridotta */
+            #start-menu h1 { font-size: 1.4rem; margin: 0.3rem 0; }
+            #start-menu p { margin: 0.2rem 0; }
+            #start-menu button { font-size: 0.9rem; padding: 4px 10px; }
+            div#char-selection button { min-height: 0; }
+            button img { width: 60px; }
+        }
